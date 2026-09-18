@@ -283,7 +283,10 @@ def main():
         print(f"[Auto-Detected Input Video] Using latest video in assets/: {input_path.name}")
 
     if not input_path.is_file():
-        raise FileNotFoundError(f"Input video file not found: {input_path}")
+        if (assets_dir / input_path).is_file():
+            input_path = assets_dir / input_path
+        else:
+            raise FileNotFoundError(f"Input video file not found: {input_path}")
 
     # Resolve Output Directory
     if args.output_dir:

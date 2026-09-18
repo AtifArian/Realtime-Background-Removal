@@ -13,6 +13,7 @@ __pycache__/
 
 # External Repositories (clone separately per README instructions)
 RobustVideoMatting/
+sam2_repo/
 
 # Large Model Checkpoints & Weights
 models/*.pth
@@ -54,8 +55,10 @@ results/figures/*
 !results/figures/.gitkeep
 results/composite_*/*
 !results/composite_*/**/.gitkeep
+results/sam2_comparison/*
 results/*.xlsx
 results/*.png
+data/sam2_frames/*
 
 # OS & IDE
 .vscode/
