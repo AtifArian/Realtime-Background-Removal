@@ -1,16 +1,18 @@
-"""
+r"""
 Convenience entry point for Realtime Background Removal.
 
 Usage:
     python run.py
-        -> Automatically detects any video placed in assets/ and composites it
-           against all backgrounds in assets/backgrounds/.
+        -> Automatically detects the latest video in assets/ (e.g. man_walking.mp4)
+           and composites it against all backgrounds in assets/backgrounds/.
 
-    python run.py path/to/my_video.mp4
-        -> Processes a specific video file.
+    python run.py man_walking.mp4
+    python run.py "assets/man_walking.mp4"
+    python run.py E:\463 Project - 22201230\assets\man_walking.mp4
+        -> Processes the specified video file (even if unquoted with spaces).
 
     python run.py --help
-        -> Displays all advanced options (downsample-ratio, custom backgrounds, etc.).
+        -> Displays all advanced options.
 """
 
 import sys
@@ -24,7 +26,21 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.composite import main
 
 if __name__ == "__main__":
-    # Convenience shortcut: python run.py path/to/video.mp4
-    if len(sys.argv) == 2 and not sys.argv[1].startswith("-"):
-        sys.argv = [sys.argv[0], "--input", sys.argv[1]]
+    # If positional arguments are given (without -- flags)
+    if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
+        raw_args = sys.argv[1:]
+        # 1. Check if joining all arguments reconstructs an unquoted path with spaces
+        joined = " ".join(raw_args)
+        if Path(joined).is_file():
+            sys.argv = [sys.argv[0], "--input", joined]
+        # 2. Check if joining resolves inside assets/
+        elif (PROJECT_ROOT / "assets" / joined).is_file():
+            sys.argv = [sys.argv[0], "--input", str(PROJECT_ROOT / "assets" / joined)]
+        # 3. Check if first argument is an existing file
+        elif Path(raw_args[0]).is_file():
+            sys.argv = [sys.argv[0], "--input", raw_args[0]] + raw_args[1:]
+        # 4. Check if first argument is a filename in assets/
+        elif (PROJECT_ROOT / "assets" / raw_args[0]).is_file():
+            sys.argv = [sys.argv[0], "--input", str(PROJECT_ROOT / "assets" / raw_args[0])] + raw_args[1:]
+
     main()
