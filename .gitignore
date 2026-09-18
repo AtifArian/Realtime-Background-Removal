@@ -52,8 +52,8 @@ results/sample_frames/*
 !results/sample_frames/.gitkeep
 results/figures/*
 !results/figures/.gitkeep
-results/composite_test/*
-!results/composite_test/.gitkeep
+results/composite_*/*
+!results/composite_*/**/.gitkeep
 results/*.xlsx
 
 # OS & IDE

@@ -50,14 +50,14 @@ def parse_args():
     parser.add_argument(
         "--input",
         type=str,
-        required=True,
-        help="Path to the offline input video file.",
+        default=None,
+        help="Path to the offline input video file. If omitted, uses the latest video placed in assets/.",
     )
     parser.add_argument(
         "--output-dir",
         type=str,
-        required=True,
-        help="Directory to save composited videos and comparison strips.",
+        default=None,
+        help="Directory to save composited videos. If omitted, defaults to results/composite_<video_name>/.",
     )
     parser.add_argument(
         "--backgrounds",
@@ -91,6 +91,17 @@ def discover_backgrounds(assets_bg_dir: Path) -> List[Path]:
         if f.is_file() and f.suffix.lower() in valid_exts
     ]
     return bg_files
+
+
+def find_uploaded_videos(assets_dir: Path) -> List[Path]:
+    """Discover all uploaded candidate video files in assets/ sorted by modification time."""
+    if not assets_dir.is_dir():
+        return []
+    videos = [
+        f for f in sorted(assets_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
+        if f.is_file() and f.suffix.lower() in SUPPORTED_VIDEO_EXTS
+    ]
+    return videos
 
 
 def resize_cover_crop(image_bgr: np.ndarray, target_w: int, target_h: int) -> np.ndarray:
@@ -256,11 +267,29 @@ def main():
     if device.type != "cuda":
         raise RuntimeError("CUDA device required but not available. Please verify GPU setup.")
 
-    input_path = Path(args.input)
+    # Resolve Input Video
+    assets_dir = PROJECT_ROOT / "assets"
+    if args.input:
+        input_path = Path(args.input)
+    else:
+        uploaded = find_uploaded_videos(assets_dir)
+        if not uploaded:
+            print("\n" + "!" * 75)
+            print("ERROR: No input video specified and none found in assets/!")
+            print("Please place a video file (.mp4, .mov, .avi, .mkv) in assets/ or pass --input <path>.")
+            print("!" * 75 + "\n")
+            sys.exit(1)
+        input_path = uploaded[0]
+        print(f"[Auto-Detected Input Video] Using latest video in assets/: {input_path.name}")
+
     if not input_path.is_file():
         raise FileNotFoundError(f"Input video file not found: {input_path}")
 
-    out_dir = Path(args.output_dir)
+    # Resolve Output Directory
+    if args.output_dir:
+        out_dir = Path(args.output_dir)
+    else:
+        out_dir = PROJECT_ROOT / "results" / f"composite_{input_path.stem}"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # 2. Resolve Backgrounds
@@ -319,9 +348,6 @@ def main():
     if total_frames <= 0:
         raise ValueError("Input video reports 0 frames.")
 
-    sample_indices = sorted(list({0, total_frames // 2, total_frames - 1}))
-    print(f"[OK] Comparison strip target frame indices: {sample_indices}")
-
     # 5. SINGLE-PASS INFERENCE
     # Run the model exactly ONCE per input video. Store (fgr, pha) predictions in memory.
     print("\n[Phase 3/4] Executing SINGLE-PASS Recurrent RVM Inference...")
@@ -335,7 +361,10 @@ def main():
     rec = [None] * 4
     cached_fgr = []
     cached_pha = []
-    cached_sample_inputs = {}  # {frame_idx: input_bgr} for comparison strips
+    cached_first_input = None
+    cached_mid_input = None
+    cached_last_input = None
+    est_mid = total_frames // 2
 
     frame_idx = 0
     with torch.inference_mode():
@@ -349,8 +378,12 @@ def main():
             if not ret:
                 break
 
-            if frame_idx in sample_indices:
-                cached_sample_inputs[frame_idx] = frame_bgr.copy()
+            # Cache first, middle, and latest frames for comparison strips
+            if frame_idx == 0:
+                cached_first_input = frame_bgr.copy()
+            if frame_idx == est_mid or cached_mid_input is None:
+                cached_mid_input = frame_bgr.copy()
+            cached_last_input = frame_bgr.copy()
 
             # Stage B: Preprocessing (Reusing validated frame_to_tensor from src/test_inference.py)
             t2 = time.perf_counter()
@@ -379,7 +412,20 @@ def main():
 
     cap.release()
     actual_frames = frame_idx
+    if actual_frames <= 0:
+        raise ValueError("Decoded 0 frames from input video.")
+
+    # Establish exact target frame indices from actual decoded frames
+    mid_idx = actual_frames // 2
+    last_idx = actual_frames - 1
+    sample_indices = sorted(list({0, mid_idx, last_idx}))
+    cached_sample_inputs = {
+        0: cached_first_input,
+        mid_idx: cached_mid_input,
+        last_idx: cached_last_input,
+    }
     print(f"[OK] Single-pass inference complete. Cached {actual_frames} frame predictions.")
+    print(f"[OK] Comparison strip target frame indices: {sample_indices}")
 
     # 6. MULTI-BACKGROUND COMPOSITING PASS
     print(f"\n[Phase 4/4] Compositing against {len(bg_paths)} replacement backgrounds...")
@@ -546,6 +592,7 @@ def main():
             f"Total: {rec_bg['total_time']:4.2f}s | {rec_bg['fps']:5.1f} fps | {rec_bg['size_kb']:6.1f} KB"
         )
     print(f"  -> Total Compositing & Encoding:     {stage2_total_time:6.3f} s  ({stage2_total_time / total_wall_time * 100:4.1f}%)")
+    print(f"     (Sub-Breakdown: Host->GPU Reload: {t_host_to_gpu_total:5.3f} s | Blend: {t_comp_total:5.3f} s | Encode: {t_encode_total:5.3f} s | Sum: {t_host_to_gpu_total + t_comp_total + t_encode_total:5.3f} s)")
     print("-" * 82)
     print("STAGE 3: POST-PROCESSING & VERIFICATION")
     print(f"  - Post-Encode Video Verification:    {t_verify_total:6.3f} s  (Reopen/decode check across {len(bg_paths)} videos)")
