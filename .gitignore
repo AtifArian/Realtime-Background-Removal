@@ -1,0 +1,41 @@
+# Virtual Environment
+.venv/
+venv/
+ENV/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Model Checkpoints (Large binaries, do not commit)
+models/*.pth
+models/*.pt
+models/*.onnx
+models/*.torchscript
+models/*.mlmodel
+models/*.zip
+*.pth
+*.pt
+
+# Datasets (Large evaluation data, do not commit)
+data/
+*.tar
+*.tar.gz
+*.zip
+
+# Results & Output Artifacts
+results/sample_frames/*
+!results/sample_frames/.gitkeep
+results/figures/*
+!results/figures/.gitkeep
+*.mp4
+*.avi
+*.mov
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
