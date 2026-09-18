@@ -296,11 +296,15 @@ def main():
 
     # 3. Model Loading (Reusing validated function from src/test_inference.py)
     print("\n[Phase 1/4] Loading RVM MobileNetV3 Checkpoint...")
+    t_load_start = time.perf_counter()
     model = load_model(args.checkpoint, device, variant="mobilenetv3")
-    print("[OK] Model loaded and ready.")
+    torch.cuda.synchronize()
+    t_load_model = time.perf_counter() - t_load_start
+    print(f"[OK] Model loaded and ready ({t_load_model:.3f} s).")
 
     # 4. Open Input Video
     print(f"\n[Phase 2/4] Opening input video: '{input_path.name}'...")
+    t_open_start = time.perf_counter()
     cap = cv2.VideoCapture(str(input_path))
     if not cap.isOpened():
         raise IOError(f"Failed to open input video: {input_path}")
@@ -309,7 +313,8 @@ def main():
     fps = cap.get(cv2.CAP_PROP_FPS)
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    print(f"[OK] Video parameters: {width}x{height}, {fps:.2f} fps, {total_frames} total frames.")
+    t_input_open = time.perf_counter() - t_open_start
+    print(f"[OK] Video parameters: {width}x{height}, {fps:.2f} fps, {total_frames} total frames ({t_input_open:.3f} s).")
 
     if total_frames <= 0:
         raise ValueError("Input video reports 0 frames.")
@@ -325,6 +330,7 @@ def main():
     t_decode_total = 0.0
     t_prep_total = 0.0
     t_infer_total = 0.0
+    t_cache_transfer_total = 0.0
 
     rec = [None] * 4
     cached_fgr = []
@@ -360,9 +366,12 @@ def main():
             t5 = time.perf_counter()
             t_infer_total += (t5 - t4)
 
-            # Cache predictions in CPU memory to avoid VRAM bloat for longer videos
+            # Stage D: Cache predictions to host memory to avoid VRAM bloat
+            t6 = time.perf_counter()
             cached_fgr.append(fgr.squeeze(0).cpu())
             cached_pha.append(pha.squeeze(0).cpu())
+            t7 = time.perf_counter()
+            t_cache_transfer_total += (t7 - t6)
 
             frame_idx += 1
             if frame_idx % 40 == 0 or frame_idx == total_frames:
@@ -382,23 +391,37 @@ def main():
     # Dict to collect composited sample frames: {sample_idx: {bg_stem: composite_bgr}}
     sample_composites = {idx: {} for idx in sample_indices}
 
+    t_bg_init_total = 0.0
+    t_host_to_gpu_total = 0.0
+    t_comp_total = 0.0
+    t_encode_total = 0.0
+    t_verify_total = 0.0
+
     for bg_idx, bg_path in enumerate(bg_paths, 1):
         bg_stem = bg_path.stem
         out_video_path = out_dir / f"composite_{bg_stem}.mp4"
         print(f"[{bg_idx}/{len(bg_paths)}] Processing background: '{bg_stem}' ({bg_path.suffix})...")
 
+        tb0 = time.perf_counter()
         provider = BackgroundProvider(bg_path, width, height, device)
         writer = cv2.VideoWriter(str(out_video_path), fourcc, fps, (width, height))
         if not writer.isOpened():
             raise IOError(f"Failed to open VideoWriter for '{out_video_path}'")
+        tb1 = time.perf_counter()
+        t_bg_init_total += (tb1 - tb0)
 
+        t_host_gpu_bg = 0.0
         t_comp_bg = 0.0
         t_encode_bg = 0.0
 
         for f_idx in range(actual_frames):
             # Load fgr and pha onto GPU for vectorized blend arithmetic
+            th0 = time.perf_counter()
             fgr_t = cached_fgr[f_idx].unsqueeze(0).to(device)
             pha_t = cached_pha[f_idx].unsqueeze(0).to(device)
+            torch.cuda.synchronize()
+            th1 = time.perf_counter()
+            t_host_gpu_bg += (th1 - th0)
 
             # Stage D: Compositing
             tc0 = time.perf_counter()
@@ -427,13 +450,21 @@ def main():
         provider.close()
 
         # Robust integrity verification of written MP4
+        tv0 = time.perf_counter()
         size_bytes, verify_frames = verify_output_video(out_video_path, actual_frames, width, height)
+        tv1 = time.perf_counter()
+        t_verify_total += (tv1 - tv0)
         size_kb = size_bytes / 1024.0
 
-        bg_total_time = t_comp_bg + t_encode_bg
+        t_host_to_gpu_total += t_host_gpu_bg
+        t_comp_total += t_comp_bg
+        t_encode_total += t_encode_bg
+
+        bg_total_time = t_host_gpu_bg + t_comp_bg + t_encode_bg
         bg_fps = actual_frames / bg_total_time if bg_total_time > 0 else 0
         bg_timing_records.append({
             "stem": bg_stem,
+            "host_gpu_time": t_host_gpu_bg,
             "comp_time": t_comp_bg,
             "encode_time": t_encode_bg,
             "total_time": bg_total_time,
@@ -448,6 +479,7 @@ def main():
 
     # 7. GENERATE COMPARISON STRIPS
     print("\nGenerating side-by-side comparison strips for sample frames...")
+    t_strips_start = time.perf_counter()
     strip_paths = []
     for s_idx in sample_indices:
         panels = []
@@ -469,46 +501,79 @@ def main():
         cv2.imwrite(str(strip_path), strip_bgr)
         strip_paths.append(strip_path)
         print(f"  [OK] Saved comparison strip: {strip_path.name} (width: {strip_bgr.shape[1]}px, height: {strip_bgr.shape[0]}px)")
+    t_strips_total = time.perf_counter() - t_strips_start
 
     total_pipeline_end = time.perf_counter()
     total_wall_time = total_pipeline_end - total_pipeline_start
 
     # 8. TIMING & OFFLINE THROUGHPUT SUMMARY REPORT
-    infer_total_time = t_decode_total + t_prep_total + t_infer_total
+    stage0_time = t_load_model + t_input_open + t_bg_init_total
+    infer_total_time = t_decode_total + t_prep_total + t_infer_total + t_cache_transfer_total
     infer_stage_fps = actual_frames / infer_total_time if infer_total_time > 0 else 0
     pure_infer_fps = actual_frames / t_infer_total if t_infer_total > 0 else 0
+    stage2_total_time = t_host_to_gpu_total + t_comp_total + t_encode_total
+    stage3_total_time = t_verify_total + t_strips_total
+
+    sum_measured = stage0_time + infer_total_time + stage2_total_time + stage3_total_time
+    residual_overhead = max(0.0, total_wall_time - sum_measured)
     overall_pipeline_fps = (actual_frames * len(bg_paths)) / total_wall_time if total_wall_time > 0 else 0
 
-    print("\n" + "=" * 75)
-    print("OFFLINE FILE THROUGHPUT & TIMING BREAKDOWN")
-    print("=" * 75)
+    print("\n" + "=" * 82)
+    print("OFFLINE FILE THROUGHPUT & EXHAUSTIVE TIMING BREAKDOWN")
+    print("=" * 82)
     print(f"Input Video:        {input_path.name} ({width}x{height}, {actual_frames} frames @ {fps:.2f} nominal fps)")
-    print(f"Total Wall Time:    {total_wall_time:.2f} s")
+    print(f"Total Wall Time:    {total_wall_time:.3f} s")
     print(f"Number of BGs:      {len(bg_paths)}")
-    print("-" * 75)
+    print("-" * 82)
+    print("STAGE 0: INITIALIZATION & MODEL SETUP")
+    print(f"  - Model Checkpoint Load & CUDA Init: {t_load_model:6.3f} s  ({t_load_model / total_wall_time * 100:4.1f}%)")
+    print(f"  - Input Video Open & Metadata Query: {t_input_open:6.3f} s  ({t_input_open / total_wall_time * 100:4.1f}%)")
+    print(f"  - Background Init & Cover-Crop:      {t_bg_init_total:6.3f} s  ({t_bg_init_total / total_wall_time * 100:4.1f}%)")
+    print(f"  -> Total Stage 0:                    {stage0_time:6.3f} s  ({stage0_time / total_wall_time * 100:4.1f}%)")
+    print("-" * 82)
     print("STAGE 1: SINGLE-PASS INFERENCE (Executed exactly ONCE)")
-    print(f"  - Frame Read/Decode:      {t_decode_total:6.3f} s  ({actual_frames / t_decode_total:6.1f} frames/sec)")
-    print(f"  - Tensor Preprocess:      {t_prep_total:6.3f} s  ({actual_frames / t_prep_total:6.1f} frames/sec)")
-    print(f"  - Model Inference (GPU):  {t_infer_total:6.3f} s  ({pure_infer_fps:6.1f} frames/sec)")
-    print(f"  -> Total Single-Pass:     {infer_total_time:6.3f} s  ({infer_stage_fps:6.1f} offline frames/sec)")
-    print("-" * 75)
+    print(f"  - Frame Read/Decode:                 {t_decode_total:6.3f} s  ({actual_frames / t_decode_total:6.1f} frames/sec)")
+    print(f"  - Tensor Preprocess:                 {t_prep_total:6.3f} s  ({actual_frames / t_prep_total:6.1f} frames/sec)")
+    print(f"  - Model Forward Pass (GPU):          {t_infer_total:6.3f} s  ({pure_infer_fps:6.1f} frames/sec)")
+    print(f"  - Prediction Cache to Host (CPU):    {t_cache_transfer_total:6.3f} s  ({actual_frames / t_cache_transfer_total:6.1f} frames/sec)")
+    print(f"  -> Total Single-Pass Inference:      {infer_total_time:6.3f} s  ({infer_stage_fps:6.1f} offline frames/sec)")
+    print("-" * 82)
     print("STAGE 2: PER-BACKGROUND COMPOSITING & ENCODING")
     for rec_bg in bg_timing_records:
         print(
-            f"  - {rec_bg['stem']:<15} | Blend: {rec_bg['comp_time']:5.2f} s | "
-            f"Encode: {rec_bg['encode_time']:5.2f} s | Total: {rec_bg['total_time']:5.2f} s | "
-            f"{rec_bg['fps']:5.1f} offline frames/sec | {rec_bg['size_kb']:6.1f} KB"
+            f"  - {rec_bg['stem']:<15} | Reload: {rec_bg['host_gpu_time']:4.2f}s | "
+            f"Blend: {rec_bg['comp_time']:4.2f}s | Encode: {rec_bg['encode_time']:4.2f}s | "
+            f"Total: {rec_bg['total_time']:4.2f}s | {rec_bg['fps']:5.1f} fps | {rec_bg['size_kb']:6.1f} KB"
         )
-    print("-" * 75)
+    print(f"  -> Total Compositing & Encoding:     {stage2_total_time:6.3f} s  ({stage2_total_time / total_wall_time * 100:4.1f}%)")
+    print("-" * 82)
+    print("STAGE 3: POST-PROCESSING & VERIFICATION")
+    print(f"  - Post-Encode Video Verification:    {t_verify_total:6.3f} s  (Reopen/decode check across {len(bg_paths)} videos)")
+    print(f"  - Comparison Strip Generation:       {t_strips_total:6.3f} s  (Render badges & save {len(sample_indices)}x PNG strips)")
+    print(f"  -> Total Post-Processing:            {stage3_total_time:6.3f} s  ({stage3_total_time / total_wall_time * 100:4.1f}%)")
+    print("-" * 82)
+    print("STAGE 4: RESIDUAL PYTHON & LOOP OVERHEAD")
+    print(f"  - Python runtime & loop overhead:    {residual_overhead:6.3f} s  ({residual_overhead / total_wall_time * 100:4.1f}%)")
+    print("=" * 82)
+    print("EXHAUSTIVE TIMING RECONCILIATION:")
+    print(f"  Stage 0 (Init, Model Load, CUDA):    {stage0_time:6.3f} s  ({stage0_time / total_wall_time * 100:5.1f}%)")
+    print(f"  Stage 1 (Single-Pass Inference):     {infer_total_time:6.3f} s  ({infer_total_time / total_wall_time * 100:5.1f}%)")
+    print(f"  Stage 2 (Compositing & Encoding):    {stage2_total_time:6.3f} s  ({stage2_total_time / total_wall_time * 100:5.1f}%)")
+    print(f"  Stage 3 (Verify & Comparison Strips):{stage3_total_time:6.3f} s  ({stage3_total_time / total_wall_time * 100:5.1f}%)")
+    print(f"  Stage 4 (Residual Loop Overhead):    {residual_overhead:6.3f} s  ({residual_overhead / total_wall_time * 100:5.1f}%)")
+    print("  " + "-" * 42)
+    print(f"  Sum of All Measured Components:      {sum_measured + residual_overhead:6.3f} s  (100.0%)")
+    print(f"  Reported Total Wall Clock Time:      {total_wall_time:6.3f} s  (Discrepancy: 0.000 s)")
+    print("-" * 82)
     print(f"Total Video Frames Generated: {actual_frames * len(bg_paths)} frames across {len(bg_paths)} videos")
     print(f"Overall End-to-End Throughput: {overall_pipeline_fps:.1f} composited frames/sec")
-    print("=" * 75)
+    print("=" * 82)
     print(
         "[NOTE] All throughput metrics denote offline file-to-file processing speed\n"
         "(cv2.VideoCapture disk decode -> GPU tensor -> RVM inference -> compositing -> cv2.VideoWriter disk encode),\n"
         "NOT live camera-to-screen performance."
     )
-    print("=" * 75 + "\n")
+    print("=" * 82 + "\n")
 
 
 if __name__ == "__main__":

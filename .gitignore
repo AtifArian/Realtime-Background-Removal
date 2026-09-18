@@ -1,15 +1,20 @@
-# Virtual Environment
+# Python Virtual Environments
 .venv/
 venv/
 ENV/
+env/
 
-# Python cache
+# Python Bytecode & Cache
 __pycache__/
 *.py[cod]
 *$py.class
 *.so
+.pytest_cache/
 
-# Model Checkpoints (Large binaries, do not commit)
+# External Repositories (clone separately per README instructions)
+RobustVideoMatting/
+
+# Large Model Checkpoints & Weights
 models/*.pth
 models/*.pt
 models/*.onnx
@@ -18,24 +23,45 @@ models/*.mlmodel
 models/*.zip
 *.pth
 *.pt
+*.onnx
 
-# Datasets (Large evaluation data, do not commit)
+# Datasets & Archive Files
 data/
 *.tar
 *.tar.gz
+*.tgz
 *.zip
+*.7z
 
-# Results & Output Artifacts
+# Video Files & Test Footage
+assets/*.mp4
+assets/*.mov
+assets/*.avi
+assets/*.mkv
+assets/backgrounds/*.mp4
+assets/backgrounds/*.mov
+assets/backgrounds/*.avi
+assets/backgrounds/*.mkv
+*.mp4
+*.avi
+*.mov
+*.mkv
+
+# Generated Results & Rendered Media
 results/sample_frames/*
 !results/sample_frames/.gitkeep
 results/figures/*
 !results/figures/.gitkeep
-*.mp4
-*.avi
-*.mov
+results/composite_test/*
+!results/composite_test/.gitkeep
+results/*.xlsx
 
-# IDE & OS
+# OS & IDE
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
+desktop.ini
+*.log
+*.tmp
+.tempmediaStorage/
