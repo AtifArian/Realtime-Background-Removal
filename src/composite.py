@@ -69,8 +69,8 @@ def parse_args():
     parser.add_argument(
         "--downsample-ratio",
         type=float,
-        default=0.25,
-        help="Downsample ratio for RVM inference (default: 0.25).",
+        default=0.50,
+        help="Downsample ratio for RVM inference (default: 0.50; empirical sweet spot eliminating ground shadows, edge blur, and sub-256px resolution floors).",
     )
     parser.add_argument(
         "--checkpoint",
@@ -343,7 +343,10 @@ def main():
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     t_input_open = time.perf_counter() - t_open_start
+    feat_w = int(round(width * args.downsample_ratio))
+    feat_h = int(round(height * args.downsample_ratio))
     print(f"[OK] Video parameters: {width}x{height}, {fps:.2f} fps, {total_frames} total frames ({t_input_open:.3f} s).")
+    print(f"     Internal feature resolution: {feat_w}x{feat_h} (downsample_ratio={args.downsample_ratio}).")
 
     if total_frames <= 0:
         raise ValueError("Input video reports 0 frames.")

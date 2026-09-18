@@ -55,6 +55,7 @@ results/figures/*
 results/composite_*/*
 !results/composite_*/**/.gitkeep
 results/*.xlsx
+results/*.png
 
 # OS & IDE
 .vscode/

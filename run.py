@@ -36,11 +36,17 @@ if __name__ == "__main__":
         # 2. Check if joining resolves inside assets/
         elif (PROJECT_ROOT / "assets" / joined).is_file():
             sys.argv = [sys.argv[0], "--input", str(PROJECT_ROOT / "assets" / joined)]
+        # 2b. Check if user wrote walking_man instead of man_walking
+        elif (PROJECT_ROOT / "assets" / joined.replace("walking_man", "man_walking")).is_file():
+            sys.argv = [sys.argv[0], "--input", str(PROJECT_ROOT / "assets" / joined.replace("walking_man", "man_walking"))]
         # 3. Check if first argument is an existing file
         elif Path(raw_args[0]).is_file():
             sys.argv = [sys.argv[0], "--input", raw_args[0]] + raw_args[1:]
         # 4. Check if first argument is a filename in assets/
         elif (PROJECT_ROOT / "assets" / raw_args[0]).is_file():
             sys.argv = [sys.argv[0], "--input", str(PROJECT_ROOT / "assets" / raw_args[0])] + raw_args[1:]
+        # 4b. Check alias for first argument
+        elif (PROJECT_ROOT / "assets" / raw_args[0].replace("walking_man", "man_walking")).is_file():
+            sys.argv = [sys.argv[0], "--input", str(PROJECT_ROOT / "assets" / raw_args[0].replace("walking_man", "man_walking"))] + raw_args[1:]
 
     main()
