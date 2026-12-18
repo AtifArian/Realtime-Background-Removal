@@ -7,7 +7,7 @@ This project incorporates reference implementations, pre-trained model weights, 
 - **Authors**: Shanchuan Lin, Andrey Ryabtsev, Soumyadip Sengupta, Brian Curless, Steven M. Seitz, Richard Szeliski (ByteDance Inc. / University of Washington)
 - **License**: GNU General Public License v3.0 (GPL-3.0)
 - **Notice**:
-  The reference implementation cloned under `RobustVideoMatting/` and the associated model architecture / weights are distributed under the terms of the GNU General Public License v3.0. A complete copy of the GPL-3.0 license is available at [RobustVideoMatting/LICENSE](file:///e:/463%20Project%20-%2022201230/RobustVideoMatting/LICENSE).
+  The reference implementation cloned under `RobustVideoMatting/` and the associated model architecture / weights are distributed under the terms of the GNU General Public License v3.0. See the upstream [RobustVideoMatting LICENSE](https://github.com/PeterL1n/RobustVideoMatting/blob/master/LICENSE).
 
 ## 2. Dependencies
 - **PyTorch**: BSD-style license
