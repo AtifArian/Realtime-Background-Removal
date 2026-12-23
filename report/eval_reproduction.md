@@ -81,7 +81,6 @@ The dtSSD gap comes from averaging, not from the predictions. dtSSD compares eac
 - **Scoring Pipeline**:
   - Metric code: `RobustVideoMatting/evaluation/evaluate_hr.py`.
   - Gradient filter: `kornia.filters.filter2d` with Gaussian derivative filters ($\sigma = 1.4$).
-  - Workers: `--num-workers 4` for stable CUDA concurrency on single GPU.
 - **Output Artifacts**:
   - Raw CSV metrics: [results/metrics.csv](../results/metrics.csv)
 

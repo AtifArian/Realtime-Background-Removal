@@ -72,7 +72,7 @@ def parse_args():
         "--downsample-ratio",
         type=float,
         default=0.50,
-        help="Downsample ratio for RVM inference (default: 0.50, chosen on 720p footage; RVM suggests about 0.25 for 1080p and 0.125 for 4K).",
+        help="Downsample ratio for RVM inference (default: 0.50, chosen on 720p footage; for 1080p RVM suggests 0.25 for portraits, 0.4 for full body).",
     )
     parser.add_argument(
         "--checkpoint",

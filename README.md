@@ -2,7 +2,7 @@
 
 Replace the background of a video of a person, with no green screen. The project runs the pretrained [Robust Video Matting](https://github.com/PeterL1n/RobustVideoMatting) (RVM, MobileNetV3) model on video files and composites the result onto any set of images or looping videos. It also reproduces RVM's published benchmark and compares the model with SAM 2.
 
-**About "realtime":** RVM ran at 48 frames per second on 720p video on an RTX 4080 SUPER, but this tool works on files only. It has no webcam or live preview mode, and all speeds below are offline file throughput.
+**About "realtime":** RVM itself ran at 48 frames per second on a 720p file on an RTX 4080 SUPER. That covers decoding and inference, but not compositing or encoding, so a full run is slower. The tool works on files only and has no webcam or live preview mode.
 
 ## Results
 
@@ -23,7 +23,7 @@ One clip, `videomatte_motion/0017`, is far harder than the rest: its MAD is 46.6
 | :--- | ---: | ---: |
 | MAD, `motion/0000` (x10^3) | 4.440 | 5.772 |
 | MAD, `static/0000` (x10^3) | 4.890 | 5.954 |
-| Speed, 720p clip | 48.4 fps | 8.5 fps |
+| Decode and inference speed, 720p clip | 48.4 fps | 8.5 fps |
 
 This covers two benchmark clips and one test video, and SAM 2's speed is understated because it ran without the autocast setting its authors use. See the [comparison and its limits](report/sam2_comparison.md).
 
@@ -57,13 +57,13 @@ curl -L -o models/rvm_mobilenetv3.pth https://github.com/PeterL1n/RobustVideoMat
 ```bash
 python run.py                    # newest video in assets/
 python run.py clip.mp4           # a path, or the name of a video in assets/
-python run.py clip.mp4 --backgrounds office.png beach.mp4 --output-dir out
+python run.py clip.mp4 --backgrounds assets/backgrounds/office.png --output-dir out
 python run.py --help
 ```
 
 Each run writes one MP4 per background, plus side-by-side comparison images of the first, middle and last frames, to `results/composite_<video-name>/`. Without `--backgrounds`, it uses everything in `assets/backgrounds/`.
 
-**Downsample ratio.** `--downsample-ratio` sets the resolution RVM works at internally. The default of 0.5 was chosen on 720p footage; RVM's authors suggest about 0.25 for 1080p and 0.125 for 4K. To compare ratios on your own video:
+**Downsample ratio.** `--downsample-ratio` sets the resolution RVM works at internally. The default of 0.5 was chosen on 720p footage; for 1080p, RVM's authors suggest 0.25 for portraits and 0.4 for full-body shots, and half those values for 4K. To compare ratios on your own video:
 
 ```bash
 python src/downsample_sweep.py --video assets/clip.mp4

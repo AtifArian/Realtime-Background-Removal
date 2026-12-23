@@ -24,7 +24,7 @@ import argparse
 import sys
 import time
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, Tuple
 
 import cv2
 import numpy as np
@@ -344,7 +344,6 @@ def main():
 
     # 6. Print Tradeoff & Benchmark Table
     baseline_gpu_time = sweep_results[0]["metrics"]["t_gpu_infer"]
-    baseline_fps = sweep_results[0]["metrics"]["pure_gpu_fps"]
 
     print("\n" + "=" * 85)
     print("DOWNSAMPLE RATIO SENSITIVITY: SPEED VS. QUALITY TRADEOFF REPORT")
@@ -363,7 +362,7 @@ def main():
         gpu_fps = res["metrics"]["pure_gpu_fps"]
         stage_fps = res["metrics"]["stage_fps"]
         cost_overhead = ((gpu_t / baseline_gpu_time) - 1.0) * 100.0 if baseline_gpu_time > 0 else 0.0
-        cost_str = f"+{cost_overhead:5.1f}%" if cost_overhead > 0 else "Baseline"
+        cost_str = "Baseline" if res is sweep_results[0] else f"{cost_overhead:+.1f}%"
 
         row = (
             f"{r:<8.3f} | {feat:<14} | {gpu_t:13.3f} | "
