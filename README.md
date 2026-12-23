@@ -1,153 +1,12 @@
 # Realtime Background Removal
 
-An offline video human-matting pipeline based on **Robust Video Matting (RVM)** with a MobileNetV3 backbone. The project composites video frames onto static or animated backgrounds, generates sample comparison frames, and includes scripts for benchmark reproduction and RVM/SAM 2 comparison.
+Replace the background of a video of a person, with no green screen. The project runs the pretrained [Robust Video Matting](https://github.com/PeterL1n/RobustVideoMatting) (RVM, MobileNetV3) model on video files and composites the result onto any set of images or looping videos. It also reproduces RVM's published benchmark and compares the model with SAM 2.
 
-## Features
+**About "realtime":** RVM ran at 48 frames per second on 720p video on an RTX 4080 SUPER, but this tool works on files only. It has no webcam or live preview mode, and all speeds below are offline file throughput.
 
-- Recurrent RVM inference with persistent frame state
-- Static and looping-video background support
-- GPU compositing with OpenCV
-- Global `run.py` entry point with filename and path resolution
-- Downsample-ratio and benchmark evaluation utilities
-- Optional SAM 2.1 Hiera-Tiny comparison baseline
+## Results
 
-## Repository layout
-
-```text
-assets/backgrounds/     Static replacement backgrounds
-models/                 Checkpoint download location
-report/                 Benchmark and reproducibility reports
-results/                Metrics and generated output directories
-src/
-  composite.py          Main compositing pipeline
-  downsample_sweep.py   Downsample-ratio sweep
-  generate_predictions.py
-                        VideoMatte prediction generation
-  evaluate_benchmark.py Benchmark metric evaluation
-  benchmark_sam2.py     RVM vs. SAM 2 comparison
-run.py                  User-facing CLI entry point
-LICENSES.md             Third-party license and attribution notes
-```
-
-Model weights, input videos, datasets, external source repositories, and generated media are intentionally not committed.
-
-## Requirements
-
-- Python 3.10 or newer
-- NVIDIA GPU and a compatible CUDA-enabled PyTorch build for GPU processing
-- OpenCV, NumPy, PyTorch, TorchVision, Kornia, PyAV, and Matplotlib
-
-The scripts can import CPU-only builds, but real-time throughput is not expected on CPU-only systems.
-
-## Installation
-
-```bash
-git clone https://github.com/AtifArian/Realtime-Background-Removal.git
-cd Realtime-Background-Removal
-
-python -m venv .venv
-source .venv/bin/activate        # Linux/macOS
-# .venv\Scripts\Activate.ps1     # Windows PowerShell
-
-python -m pip install --upgrade pip
-python -m pip install torch torchvision opencv-python numpy kornia av \
-  hydra-core iopath matplotlib pandas openpyxl
-```
-
-For a CUDA-specific PyTorch build, install it using the command from the [official PyTorch installation guide](https://pytorch.org/get-started/locally/) instead of the generic command above.
-
-## Download the RVM checkpoint
-
-Clone the RVM reference repository and download the official MobileNetV3 checkpoint:
-
-```bash
-git clone https://github.com/PeterL1n/RobustVideoMatting.git RobustVideoMatting
-curl -L -o models/rvm_mobilenetv3.pth \
-  https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3.pth
-```
-
-On Windows PowerShell, use `Invoke-WebRequest` in place of `curl` if it resolves to a different command.
-
-## Basic usage
-
-Place an input video in `assets/`, or pass a file explicitly:
-
-```bash
-python run.py
-python run.py assets/video.mp4
-python run.py "/path/to/my input video.mp4"
-```
-
-The CLI searches the repository assets directory, the current directory, and the repository root. It also accepts a filename or stem and may resolve close matches.
-
-Useful options:
-
-```bash
-python run.py assets/video.mp4 \
-  --downsample-ratio 0.50 \
-  --output-dir results/my_composite \
-  --checkpoint models/rvm_mobilenetv3.pth
-```
-
-Run `python run.py --help` for the complete forwarded CLI options.
-
-By default, compositing uses the background files in `assets/backgrounds/`. Output is written to `results/composite_<video-name>/`, including per-background MP4 videos and comparison PNG frames.
-
-## Downsample sweep
-
-Compare inference ratios on a local video:
-
-```bash
-python src/downsample_sweep.py \
-  --video assets/video.mp4 \
-  --output results/downsample_sweep.png
-```
-
-The script's default ratio sweep is `[0.25, 0.375, 0.50, 0.60]`.
-
-## SAM 2 comparison
-
-The comparison is optional. Clone SAM 2 and install it in editable mode:
-
-```bash
-git clone https://github.com/facebookresearch/sam2.git sam2_repo
-python -m pip install --no-deps -e sam2_repo
-curl -L -o models/sam2.1_hiera_tiny.pt \
-  https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_tiny.pt
-```
-
-Verify prompts and run the comparison:
-
-```bash
-python src/benchmark_sam2.py --verify-prompt-only
-python src/benchmark_sam2.py
-```
-
-The scripts expect locally available test frames and model assets; outputs are written under `results/`.
-
-## VideoMatte reproduction
-
-Download the official 1920x1080 VideoMatte evaluation dataset and extract it below `data/eval/`. Generate predictions and evaluate them using the RVM repository:
-
-```bash
-python src/generate_predictions.py \
-  --checkpoint models/rvm_mobilenetv3.pth \
-  --eval-dir data/eval/videomatte_1920x1080 \
-  --pred-dir data/pred/videomatte_1920x1080 \
-  --downsample-ratio 0.25
-
-python RobustVideoMatting/evaluation/evaluate_hr.py \
-  --pred-dir data/pred/videomatte_1920x1080 \
-  --true-dir data/eval/videomatte_1920x1080 \
-  --save-dir results \
-  --num-workers 4
-```
-
-See [`report/eval_reproduction.md`](report/eval_reproduction.md) and [`report/reproducibility_log.md`](report/reproducibility_log.md) for the reported setup, methodology, and reproduced metrics.
-
-## Results summary
-
-The official 50-clip, 5,000-frame VideoMatte 1080p reproduction reported:
+**Benchmark reproduction.** VideoMatte 1920x1080, 50 clips, 5,000 frames. Lower is better.
 
 | Metric | Published | Reproduced |
 | :--- | ---: | ---: |
@@ -156,8 +15,112 @@ The official 50-clip, 5,000-frame VideoMatte 1080p reproduction reported:
 | Grad (/10^3) | 10.55 | 10.615 |
 | dtSSD (x10^2) | 1.90 | 1.916 |
 
-These figures are specific to the evaluation recorded in [`report/eval_reproduction.md`](report/eval_reproduction.md). Hardware and container throughput vary by machine and file format.
+One clip, `videomatte_motion/0017`, is far harder than the rest: its MAD is 46.6, against a median of 5.3 for that split. See the [full report](report/eval_reproduction.md).
+
+**RVM compared with SAM 2.1 Hiera-Tiny.** RVM predicts soft transparency for hair and motion blur, while SAM 2 predicts a hard mask and needs a prompt on the first frame.
+
+| | RVM | SAM 2 |
+| :--- | ---: | ---: |
+| MAD, `motion/0000` (x10^3) | 4.440 | 5.772 |
+| MAD, `static/0000` (x10^3) | 4.890 | 5.954 |
+| Speed, 720p clip | 48.4 fps | 8.5 fps |
+
+This covers two benchmark clips and one test video, and SAM 2's speed is understated because it ran without the autocast setting its authors use. See the [comparison and its limits](report/sam2_comparison.md).
+
+## Setup
+
+You need Python 3.10 or newer and an NVIDIA GPU. The scripts stop with an error if CUDA is not available.
+
+```bash
+git clone https://github.com/AtifArian/Realtime-Background-Removal.git
+cd Realtime-Background-Removal
+
+python -m venv .venv
+source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
+```
+
+Install a CUDA build of PyTorch and Torchvision using the [official selector](https://pytorch.org/get-started/locally/), then the rest:
+
+```bash
+python -m pip install -r requirements.txt
+```
+
+Get the RVM code and weights. On Windows PowerShell, use `curl.exe` instead of `curl`.
+
+```bash
+git clone https://github.com/PeterL1n/RobustVideoMatting.git
+curl -L -o models/rvm_mobilenetv3.pth https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3.pth
+```
+
+## Usage
+
+```bash
+python run.py                    # newest video in assets/
+python run.py clip.mp4           # a path, or the name of a video in assets/
+python run.py clip.mp4 --backgrounds office.png beach.mp4 --output-dir out
+python run.py --help
+```
+
+Each run writes one MP4 per background, plus side-by-side comparison images of the first, middle and last frames, to `results/composite_<video-name>/`. Without `--backgrounds`, it uses everything in `assets/backgrounds/`.
+
+**Downsample ratio.** `--downsample-ratio` sets the resolution RVM works at internally. The default of 0.5 was chosen on 720p footage; RVM's authors suggest about 0.25 for 1080p and 0.125 for 4K. To compare ratios on your own video:
+
+```bash
+python src/downsample_sweep.py --video assets/clip.mp4
+```
+
+**Audio** is not copied to the output. To add it back with [FFmpeg](https://ffmpeg.org/):
+
+```bash
+ffmpeg -i results/composite_clip/composite_office.mp4 -i assets/clip.mp4 -map 0:v -map 1:a -c copy with_audio.mp4
+```
+
+## Reproducing the evaluation
+
+Install the extra dependencies:
+
+```bash
+python -m pip install -r requirements-eval.txt
+```
+
+**VideoMatte benchmark.** Download [videomatte_1920x1080.tar](https://robustvideomatting.blob.core.windows.net/eval/videomatte_1920x1080.tar) (2.4 GB) and extract it into `data/eval/`. This command generates the predictions, scores them and overwrites `results/metrics.csv`:
+
+```bash
+python src/evaluate_benchmark.py
+```
+
+**SAM 2 comparison.** This needs the VideoMatte dataset and SAM 2:
+
+```bash
+git clone https://github.com/facebookresearch/sam2.git sam2_repo
+python -m pip install --no-deps -e sam2_repo
+curl -L -o models/sam2.1_hiera_tiny.pt https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_tiny.pt
+python src/benchmark_sam2.py
+```
+
+It also needs the original 720p, 240-frame test clip at `assets/video.mp4`. That clip is not included, and the SAM 2 prompt coordinates in the script are specific to it. The script overwrites `report/sam2_comparison.md`.
+
+**Tests** cover file matching, cropping and output checks. They need no GPU or model weights:
+
+```bash
+python -m pytest tests
+```
+
+## Repository layout
+
+```text
+run.py                      Command-line entry point
+src/composite.py            Compositing pipeline
+src/rvm.py                  Model loading and frame conversion, plus a visual check
+src/downsample_sweep.py     Downsample ratio comparison
+src/evaluate_benchmark.py   VideoMatte predictions and metrics
+src/benchmark_sam2.py       RVM and SAM 2 comparison
+tests/                      Tests
+report/                     Benchmark reports and the recorded environment
+results/metrics.csv         Per-clip benchmark scores
+assets/backgrounds/         Default replacement backgrounds
+```
 
 ## License and attribution
 
-This repository has not yet declared a top-level license. Third-party RVM and SAM 2 components retain their upstream terms. See [`LICENSES.md`](LICENSES.md) for attribution and links.
+This repository does not have a license yet. RVM is GPL-3.0 and SAM 2 is Apache 2.0. See [LICENSES.md](LICENSES.md) for authors and links.

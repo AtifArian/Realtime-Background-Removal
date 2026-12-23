@@ -1,7 +1,7 @@
 """
-RVM MobileNetV3 Correctness & Visual Verification Script.
+Shared RVM helpers (load_model, frame_to_tensor) and a visual check.
 
-Processes a real video file offline, propagates recurrent states across all frames,
+Run directly, it processes a real video file offline, propagates recurrent states across all frames,
 and saves visual verification frames (input, alpha matte, estimated foreground,
 and solid-background composite) to results/sample_frames/ for inspection.
 
@@ -12,7 +12,6 @@ Strict Constraints:
 """
 
 import argparse
-import os
 import sys
 from pathlib import Path
 import cv2
@@ -23,8 +22,6 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 RVM_REPO_DIR = PROJECT_ROOT / "RobustVideoMatting"
 if str(RVM_REPO_DIR) not in sys.path:
     sys.path.insert(0, str(RVM_REPO_DIR))
-
-from model import MattingNetwork  # type: ignore # noqa: E402
 
 
 def find_test_video(assets_dir: Path) -> Path:
@@ -68,8 +65,18 @@ def parse_args():
     return parser.parse_args()
 
 
-def load_model(checkpoint_path, device: torch.device, variant: str = "mobilenetv3") -> MattingNetwork:
+def load_model(checkpoint_path, device: torch.device, variant: str = "mobilenetv3") -> torch.nn.Module:
     """Load RVM MattingNetwork from checkpoint onto specified device."""
+    # Imported here so that --help and the tests work before RobustVideoMatting is cloned
+    try:
+        from model import MattingNetwork  # type: ignore
+    except ModuleNotFoundError as e:
+        if e.name != "model":
+            raise
+        raise ModuleNotFoundError(
+            f"RobustVideoMatting not found at {RVM_REPO_DIR}. Clone it as described in README.md."
+        ) from None
+
     ckpt = Path(checkpoint_path)
     if not ckpt.is_file():
         raise FileNotFoundError(

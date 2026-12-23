@@ -1,0 +1,6 @@
+# Compositing and the downsample sweep. For GPU use, install PyTorch first:
+# https://pytorch.org/get-started/locally/
+torch
+torchvision
+opencv-python
+numpy

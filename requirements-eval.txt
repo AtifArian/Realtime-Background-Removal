@@ -1,0 +1,10 @@
+# Extras for src/evaluate_benchmark.py, src/benchmark_sam2.py and the tests
+-r requirements.txt
+kornia
+tqdm
+xlsxwriter
+pytest
+# SAM 2 runtime dependencies
+hydra-core
+iopath
+pillow

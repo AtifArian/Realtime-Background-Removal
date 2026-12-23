@@ -19,7 +19,7 @@ Constraints & Integrity:
 
 import argparse
 import csv
-import os
+import io
 import shutil
 import sys
 import time
@@ -43,17 +43,18 @@ if str(RVM_REPO_DIR) not in sys.path:
 from sam2.build_sam import build_sam2_video_predictor
 
 # RVM imports (Reuse validated functions)
-from src.test_inference import load_model as load_rvm_model, frame_to_tensor
+from src.rvm import load_model as load_rvm_model, frame_to_tensor
 from evaluation.evaluate_hr import MetricMAD, MetricMSE
 
 
 def extract_video_frames(video_path: Path, output_dir: Path) -> int:
-    """Extracts all frames of a video file into a zero-padded JPEG sequence directory."""
+    """Extracts all frames of a video file into a fresh zero-padded JPEG sequence directory."""
+    shutil.rmtree(output_dir, ignore_errors=True)  # stale frames would be fed to SAM 2
     output_dir.mkdir(parents=True, exist_ok=True)
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         raise IOError(f"Failed to open video: {video_path}")
-    
+
     count = 0
     while True:
         ret, frame = cap.read()
@@ -73,17 +74,17 @@ def compute_ground_truth_prompt(pha_path: Path) -> Tuple[Tuple[int, int], List[i
     """
     if not pha_path.is_file():
         raise FileNotFoundError(f"Ground-truth alpha not found: {pha_path}")
-    
+
     pha = cv2.imread(str(pha_path), cv2.IMREAD_GRAYSCALE)
     if pha is None:
         raise IOError(f"Failed to read image: {pha_path}")
-    
+
     ys, xs = np.where(pha > 128)
     if len(xs) == 0:
         # Fallback to middle of image if no mask > 128
         h, w = pha.shape
         return (w // 2, h // 2), [0, 0, w - 1, h - 1]
-    
+
     cx = int(round(np.mean(xs)))
     cy = int(round(np.mean(ys)))
     bbox = [int(np.min(xs)), int(np.min(ys)), int(np.max(xs)), int(np.max(ys))]
@@ -102,6 +103,14 @@ def run_sam2_on_clip(
     Returns dictionary mapping frame_idx -> binary mask (H, W, uint8), and total elapsed time.
     """
     t_start = time.perf_counter()
+    # bfloat16 autocast is the configuration SAM 2 documents for video prediction
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        masks_by_frame = _propagate(predictor, frames_dir, points, labels, box)
+    torch.cuda.synchronize()
+    return masks_by_frame, time.perf_counter() - t_start
+
+
+def _propagate(predictor, frames_dir, points, labels, box) -> Dict[int, np.ndarray]:
     inference_state = predictor.init_state(str(frames_dir))
     predictor.reset_state(inference_state)
 
@@ -121,10 +130,7 @@ def run_sam2_on_clip(
         # Threshold logits at 0.0 strictly to get binary mask (output honesty)
         binary_mask = (out_mask_logits[0, 0] > 0.0).cpu().numpy().astype(np.uint8)
         masks_by_frame[out_frame_idx] = binary_mask
-
-    torch.cuda.synchronize()
-    t_total = time.perf_counter() - t_start
-    return masks_by_frame, t_total
+    return masks_by_frame
 
 
 def evaluate_sam2_vs_ground_truth(
@@ -146,11 +152,11 @@ def evaluate_sam2_vs_ground_truth(
         if not gt_path.is_file():
             # Try 5-digit format
             gt_path = gt_pha_dir / f"{frame_idx:05d}.jpg"
-        
+
         gt_img = cv2.imread(str(gt_path), cv2.IMREAD_GRAYSCALE)
         if gt_img is None:
             raise IOError(f"Missing GT alpha frame: {gt_path}")
-        
+
         true_pha = torch.from_numpy(gt_img).to(device).float().div(255.0)
         pred_pha = torch.from_numpy(mask_np).to(device).float() # Mask is already 0.0 or 1.0
 
@@ -166,8 +172,10 @@ def run_rvm_on_video(
     downsample_ratio: float,
     device: torch.device,
 ) -> Tuple[Dict[int, np.ndarray], Dict[int, np.ndarray], float]:
-    """Runs single-pass RVM inference on input video, caching fgr and pha."""
+    """Runs single-pass RVM inference on a video or image sequence (dir/%04d.jpg), caching fgr and pha."""
     cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        raise IOError(f"Failed to open video: {video_path}")
     rec = [None] * 4
     cached_fgr = {}
     cached_pha = {}
@@ -184,7 +192,7 @@ def run_rvm_on_video(
             cached_fgr[frame_idx] = (fgr[0].permute(1, 2, 0).cpu().numpy() * 255.0).astype(np.uint8)
             cached_pha[frame_idx] = pha[0, 0].cpu().numpy()
             frame_idx += 1
-    
+
     cap.release()
     torch.cuda.synchronize()
     t_total = time.perf_counter() - t_start
@@ -239,7 +247,7 @@ def load_rvm_baseline_metrics(metrics_csv_path: Path) -> Dict[str, Dict[str, flo
     rvm_scores = {}
     if not metrics_csv_path.is_file():
         return rvm_scores
-    
+
     with open(metrics_csv_path, "r", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         for row in reader:
@@ -255,6 +263,11 @@ def load_rvm_baseline_metrics(metrics_csv_path: Path) -> Dict[str, Dict[str, flo
 
 
 def main():
+    argparse.ArgumentParser(
+        description="Compare RVM with SAM 2 and rewrite report/sam2_comparison.md. Needs assets/video.mp4 "
+        "(the 720p, 240-frame clip the SAM 2 prompt was placed on) and the VideoMatte 1080p dataset."
+    ).parse_args()
+
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if device.type != "cuda":
         raise RuntimeError("CUDA is required for this benchmark.")
@@ -406,7 +419,6 @@ def main():
 
     quant_results = []
     rvm_baselines = load_rvm_baseline_metrics(PROJECT_ROOT / "results" / "metrics.csv")
-    t_vm_eval_total = 0.0
 
     for ds, clip in clips_to_eval:
         com_dir = vm_root / ds / clip / "com"
@@ -435,6 +447,8 @@ def main():
         t_clip_eval = time.perf_counter() - t_eval_start
         t_clip_total = time.perf_counter() - t_clip_start
 
+        _, clip_rvm_pha, t_clip_rvm = run_rvm_on_video(rvm_model, com_dir / "%04d.jpg", 0.25, device)
+
         clip_fps = len(clip_masks) / t_clip_infer
         key = f"{ds}/{clip}"
         rvm_mad = rvm_baselines.get(key, {}).get("pha_mad", float("nan"))
@@ -455,7 +469,8 @@ def main():
             "sam2_total_time": t_clip_total,
             "rvm_mad": rvm_mad,
             "rvm_mse": rvm_mse,
-            "rvm_fps": 51.1,
+            "rvm_fps": len(clip_rvm_pha) / t_clip_rvm,
+            "rvm_infer_time": t_clip_rvm,
         })
 
     # 5. Timing Breakdown & Reconciliation
@@ -469,12 +484,12 @@ def main():
     t_strips = t_strips_done - t_rvm_video_done
     t_vm_propagation = sum(q["sam2_infer_time"] for q in quant_results)
     t_vm_scoring = sum(q["sam2_eval_time"] for q in quant_results)
-    t_vm_eval = t_vm_propagation + t_vm_scoring
+    t_vm_rvm = sum(q["rvm_infer_time"] for q in quant_results)
+    n_vm_frames = sum(q["frames"] for q in quant_results)
+    t_vm_eval = t_vm_propagation + t_vm_scoring + t_vm_rvm
 
     sum_measured = t_init + t_video_prep + t_video_sam2 + t_video_rvm + t_strips + t_vm_eval
     t_residual = total_wall_time - sum_measured
-    if t_residual < 0:
-        t_residual = 0.0
 
     print("\n" + "=" * 85)
     print("TIMING BREAKDOWN & RECONCILIATION (OFFLINE FILE THROUGHPUT)")
@@ -484,14 +499,13 @@ def main():
     print(f"Stage 2 (video.mp4 SAM 2 Propagation):         {t_video_sam2:8.3f} s ({len(sam2_masks)/t_video_sam2:.1f} fps)")
     print(f"Stage 3 (video.mp4 RVM MobileNetV3 Pass):       {t_video_rvm:8.3f} s ({rvm_video_fps:.1f} fps)")
     print(f"Stage 4 (Comparison Strips & Zoom Render):     {t_strips:8.3f} s")
-    print(f"Stage 5a (VideoMatte SAM 2 Propagation):       {t_vm_propagation:8.3f} s ({200/t_vm_propagation:.1f} fps)")
-    print(f"Stage 5b (VideoMatte GT Load & MAD/MSE Eval):   {t_vm_scoring:8.3f} s ({200/t_vm_scoring:.1f} fps)")
-    print(f"  -> Total Stage 5 (VideoMatte Clips):          {t_vm_eval:8.3f} s ({200/t_vm_eval:.1f} end-to-end fps)")
+    print(f"Stage 5a (VideoMatte SAM 2 Propagation):       {t_vm_propagation:8.3f} s ({n_vm_frames/t_vm_propagation:.1f} fps)")
+    print(f"Stage 5b (VideoMatte GT Load & MAD/MSE Eval):   {t_vm_scoring:8.3f} s ({n_vm_frames/t_vm_scoring:.1f} fps)")
+    print(f"Stage 5c (VideoMatte RVM Pass):                {t_vm_rvm:8.3f} s ({n_vm_frames/t_vm_rvm:.1f} fps)")
+    print(f"  -> Total Stage 5 (VideoMatte Clips):          {t_vm_eval:8.3f} s ({n_vm_frames/t_vm_eval:.1f} end-to-end fps)")
     print(f"Stage 6 (Residual Python Runtime & Disk IO):   {t_residual:8.3f} s")
     print("-" * 85)
-    print(f"Sum of All Measured Components:                {sum_measured + t_residual:8.3f} s")
     print(f"Total Measured Wall Clock Time:                {total_wall_time:8.3f} s")
-    print(f"Timing Discrepancy:                            {abs(total_wall_time - (sum_measured + t_residual)):8.3f} s")
     print("=" * 85)
 
     # 6. Generate Detailed Comparison Report in report/sam2_comparison.md
@@ -499,7 +513,8 @@ def main():
     report_path = PROJECT_ROOT / "report" / "sam2_comparison.md"
     report_path.parent.mkdir(parents=True, exist_ok=True)
 
-    with open(report_path, "w", encoding="utf-8") as f:
+    # Built in memory first: a failure here must not truncate the existing report
+    with io.StringIO() as f:
         f.write("# Baseline Comparison: RVM MobileNetV3 vs. Meta SAM 2 (Hiera-Tiny)\n\n")
         f.write("This report evaluates Meta's **Segment Anything Model 2 (SAM 2)** as an external baseline comparison against **Robust Video Matting (RVM MobileNetV3)**, addressing evaluation slot **E6: RVM vs. defined baseline(s)**.\n\n")
         f.write("---\n\n")
@@ -520,20 +535,20 @@ def main():
             d_name = f"{q['dataset']}/{q['clip']}"
             mad_diff = q["sam2_mad"] - q["rvm_mad"]
             mse_diff = q["sam2_mse"] - q["rvm_mse"]
-            f.write(f"| **{d_name}** | **MAD ($10^{-3}$)** | {q['rvm_mad']:.3f} | {q['sam2_mad']:.3f} | +{mad_diff:.3f} ({mad_diff/q['rvm_mad']*100:+.1f}%) |\n")
-            f.write(f"| | **MSE ($10^{-3}$)** | {q['rvm_mse']:.3f} | {q['sam2_mse']:.3f} | +{mse_diff:.3f} ({mse_diff/q['rvm_mse']*100:+.1f}%) |\n")
+            f.write(f"| **{d_name}** | **MAD ($\\times 10^3$)** | {q['rvm_mad']:.3f} | {q['sam2_mad']:.3f} | {mad_diff:+.3f} ({mad_diff/q['rvm_mad']*100:+.1f}%) |\n")
+            f.write(f"| | **MSE ($\\times 10^3$)** | {q['rvm_mse']:.3f} | {q['sam2_mse']:.3f} | {mse_diff:+.3f} ({mse_diff/q['rvm_mse']*100:+.1f}%) |\n")
         f.write("\n")
         f.write("> [!IMPORTANT]\n")
         f.write("> **Why SAM 2 incurs higher MAD/MSE on matting benchmarks:** SAM 2 is fundamentally an object segmentation model designed to output a binary decision boundary (in or out). Human boundaries in real video contain fractional alpha transitions (semi-transparent flyaway hair, motion-blurred fingers, edge antialiasing). Forcing these fractional values into hard 0/1 steps unavoidably incurs high MAD and MSE against ground truth.\n\n")
         f.write("---\n\n")
         f.write("## 3. Offline Throughput & Timing Reconciliation\n\n")
         f.write("> [!NOTE]\n")
-        f.write("> All throughput metrics denote **offline file-to-file processing speed** (disk decode -> GPU inference -> disk write), **NOT live camera-to-screen performance**. SAM 2 includes one-time frame 0 prompt conditioning.\n\n")
-        f.write(f"| Video Clip | Resolution | Frame Count | RVM MobileNetV3 Speed | SAM 2 Hiera-Tiny Propagation Speed | SAM 2 Total Evaluation Speed |\n")
+        f.write("> All throughput metrics denote **offline file-to-file processing speed** (disk decode -> GPU inference -> host memory), **NOT live camera-to-screen performance**. SAM 2 includes one-time frame 0 prompt conditioning.\n\n")
+        f.write("| Video Clip | Resolution | Frame Count | RVM MobileNetV3 Speed | SAM 2 Hiera-Tiny Propagation Speed | SAM 2 Total Evaluation Speed |\n")
         f.write("| :--- | :--- | :--- | :--- | :--- | :--- |\n")
-        f.write(f"| `assets/video.mp4` | 1280x720 | 240 frames | {rvm_video_fps:.1f} fps ({t_video_rvm:.2f}s) | {sam2_video_fps:.1f} fps ({t_video_sam2:.2f}s) | {sam2_video_fps:.1f} fps ({t_video_sam2:.2f}s) |\n")
+        f.write(f"| `assets/video.mp4` | 1280x720 | {total_extracted} frames | {rvm_video_fps:.1f} fps ({t_video_rvm:.2f}s) | {sam2_video_fps:.1f} fps ({t_video_sam2:.2f}s) | {sam2_video_fps:.1f} fps ({t_video_sam2:.2f}s) |\n")
         for q in quant_results:
-            f.write(f"| `{q['dataset']}/{q['clip']}` | 1920x1080 | 100 frames | ~51.1 fps | {q['sam2_fps']:.1f} fps ({q['sam2_infer_time']:.2f}s) | {len(q['frames'])/q['sam2_total_time'] if 'frames' in q else 100.0/q['sam2_total_time']:.1f} fps ({q['sam2_total_time']:.2f}s) |\n")
+            f.write(f"| `{q['dataset']}/{q['clip']}` | 1920x1080 | {q['frames']} frames | {q['rvm_fps']:.1f} fps ({q['rvm_infer_time']:.2f}s) | {q['sam2_fps']:.1f} fps ({q['sam2_infer_time']:.2f}s) | {q['frames']/q['sam2_total_time']:.1f} fps ({q['sam2_total_time']:.2f}s) |\n")
         f.write("\n")
         f.write("### Comprehensive Stage Breakdown:\n\n")
         f.write(f"- **Stage 0 (Models Loading & CUDA Setup):** {t_init:.3f} s\n")
@@ -541,11 +556,12 @@ def main():
         f.write(f"- **Stage 2 (video.mp4 SAM 2 Propagation):** {t_video_sam2:.3f} s ({len(sam2_masks)/t_video_sam2:.1f} offline frames/sec)\n")
         f.write(f"- **Stage 3 (video.mp4 RVM MobileNetV3 Pass):** {t_video_rvm:.3f} s ({rvm_video_fps:.1f} offline frames/sec)\n")
         f.write(f"- **Stage 4 (Comparison Strips & Zoom Render):** {t_strips:.3f} s (4x PNG strips rendered)\n")
-        f.write(f"- **Stage 5a (VideoMatte 2-Clip SAM 2 Propagation):** {t_vm_propagation:.3f} s ({200/t_vm_propagation:.1f} offline frames/sec across 200 frames)\n")
-        f.write(f"- **Stage 5b (VideoMatte GT Load & MAD/MSE Scoring):** {t_vm_scoring:.3f} s ({200/t_vm_scoring:.1f} frames/sec disk load & metric math)\n")
-        f.write(f"  -> **Stage 5 Total (VideoMatte 2-Clip Pipeline):** {t_vm_eval:.3f} s ({200/t_vm_eval:.1f} end-to-end fps)\n")
+        f.write(f"- **Stage 5a (VideoMatte 2-Clip SAM 2 Propagation):** {t_vm_propagation:.3f} s ({n_vm_frames/t_vm_propagation:.1f} offline frames/sec across {n_vm_frames} frames)\n")
+        f.write(f"- **Stage 5b (VideoMatte GT Load & MAD/MSE Scoring):** {t_vm_scoring:.3f} s ({n_vm_frames/t_vm_scoring:.1f} frames/sec disk load & metric math)\n")
+        f.write(f"- **Stage 5c (VideoMatte 2-Clip RVM Pass):** {t_vm_rvm:.3f} s ({n_vm_frames/t_vm_rvm:.1f} offline frames/sec)\n")
+        f.write(f"  - **Stage 5 Total (VideoMatte 2-Clip Pipeline):** {t_vm_eval:.3f} s ({n_vm_frames/t_vm_eval:.1f} end-to-end fps)\n")
         f.write(f"- **Stage 6 (Residual Python Runtime & Disk IO):** {t_residual:.3f} s\n")
-        f.write(f"- **Total Wall Clock Time:** **{total_wall_time:.3f} s** (Sum of stages: {sum_measured + t_residual:.3f} s, Discrepancy: {abs(total_wall_time - (sum_measured + t_residual)):.3f} s)\n\n")
+        f.write(f"- **Total Wall Clock Time:** **{total_wall_time:.3f} s**\n\n")
         f.write("---\n\n")
         f.write("## 4. Visual Edge Diagnostic Comparison (`assets/video.mp4`)\n\n")
         f.write("Visual artifacts saved to `results/sam2_comparison/`:\n")
@@ -557,6 +573,7 @@ def main():
         f.write("1. **Hair Strands:** RVM's soft alpha blends individual flyaway hairs seamlessly against white without edge halos. SAM 2's binary mask creates a step-function jagged boundary around the hair silhouette.\n")
         f.write("2. **Motion Blur:** During rapid hand gesturing (Frame 120), RVM preserves transparency through fingers, whereas SAM 2 must pick a sharp binary boundary, causing clipping or thickening of moving limbs.\n")
         f.write("3. **Operational Utility:** RVM is completely autonomous (drop video in, process immediately), whereas SAM 2 requires upfront human-in-the-loop prompt engineering to define the subject of interest.\n")
+        report_path.write_text(f.getvalue(), encoding="utf-8")
 
     print(f"[OK] Report successfully written: {report_path}")
     print("\n" + "=" * 82)
@@ -566,4 +583,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

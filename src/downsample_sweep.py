@@ -16,12 +16,11 @@ offline inference throughput and compute-cost tradeoffs.
 Strict Constraints:
 - Offline file processing only (strictly NO cv2.VideoCapture(0) or live devices).
 - No GUI display windows (strictly NO cv2.imshow).
-- Model-loading and frame-conversion logic imported directly from src.test_inference.
+- Model-loading and frame-conversion logic imported directly from src.rvm.
 - Throughput strictly labeled as offline file throughput.
 """
 
 import argparse
-import os
 import sys
 import time
 from pathlib import Path
@@ -40,7 +39,7 @@ if str(RVM_REPO_DIR) not in sys.path:
     sys.path.insert(0, str(RVM_REPO_DIR))
 
 # Reuse validated model loading and tensor conversion functions directly
-from src.test_inference import load_model, frame_to_tensor  # noqa: E402
+from src.rvm import load_model, frame_to_tensor  # noqa: E402
 
 
 def parse_args():
