@@ -5,20 +5,25 @@ Evaluates the official pretrained RVM MobileNetV3 checkpoint on the VideoMatte
 1920x1080 benchmark (videomatte_motion and videomatte_static, 50 clips total).
 
 Workflow:
-1. Generates predictions for all 50 clips sequentially with persistent recurrent states.
-2. Computes official high-resolution metrics:
+1. Generates lossless PNG alpha predictions for all 50 clips with persistent recurrent states.
+2. Pairs predictions with ground truth by frame name, whatever the image extension.
+3. Computes official high-resolution metrics:
    - pha_mad (MAD scaled by 1e3)
    - pha_mse (MSE scaled by 1e3)
    - pha_grad (Gaussian gradient difference / 1000)
    - pha_dtssd (Temporal derivative difference scaled by 1e2)
-3. Saves raw metrics to results/metrics.csv and runs the official evaluation excel exporter.
+4. Saves per-clip metrics and averages to results/metrics.csv.
+
+The metric classes are RVM's own (RobustVideoMatting/evaluation/evaluate_hr.py). Its command-line
+evaluator is not used: it needs identical prediction and ground-truth extensions.
 """
 
 import argparse
 import csv
-import os
 import sys
 from pathlib import Path
+from typing import List, Tuple
+
 import cv2
 import numpy as np
 import torch
@@ -26,12 +31,27 @@ from tqdm import tqdm
 
 # Ensure reference repository is accessible
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 RVM_REPO_DIR = PROJECT_ROOT / "RobustVideoMatting"
 if str(RVM_REPO_DIR) not in sys.path:
     sys.path.insert(0, str(RVM_REPO_DIR))
 
-from model import MattingNetwork  # type: ignore # noqa: E402
-from evaluation.evaluate_hr import MetricMAD, MetricMSE, MetricGRAD, MetricDTSSD  # type: ignore # noqa: E402
+from src.rvm import frame_to_tensor, load_model  # noqa: E402
+
+IMAGE_EXTS = {".jpg", ".png"}
+
+
+def pair_by_stem(pred_dir: Path, true_dir: Path) -> List[Tuple[Path, Path]]:
+    """Pair PNG predictions with ground-truth images by file stem, in frame order."""
+    preds = {p.stem: p for p in pred_dir.glob("*.png")}
+    trues = {p.stem: p for p in true_dir.iterdir() if p.suffix.lower() in IMAGE_EXTS}
+    unmatched = sorted(preds.keys() ^ trues.keys())
+    if unmatched or not trues:
+        raise FileNotFoundError(
+            f"Predictions in {pred_dir} do not match ground truth in {true_dir}. Unmatched frames: {unmatched[:5]}"
+        )
+    return [(preds[stem], trues[stem]) for stem in sorted(trues)]
 
 
 def parse_args():
@@ -101,53 +121,54 @@ def generate_predictions(model, eval_dir: Path, pred_dir: Path, downsample_ratio
                 out_pha_dir = pred_dir / ds / clip.name / "pha"
                 out_pha_dir.mkdir(parents=True, exist_ok=True)
 
-                framenames = sorted([f.name for f in com_dir.iterdir() if f.suffix.lower() in [".jpg", ".png"]])
-                
+                framenames = sorted([f.name for f in com_dir.iterdir() if f.suffix.lower() in IMAGE_EXTS])
+                out_paths = [out_pha_dir / f"{Path(fname).stem}.png" for fname in framenames]
+
                 # Check if all frames already exist
-                if all((out_pha_dir / fname).exists() for fname in framenames):
+                if all(p.exists() for p in out_paths):
                     continue
 
                 rec = [None] * 4  # Reset recurrent states at the start of each clip
-                for fname in framenames:
+                for fname, out_path in zip(framenames, out_paths):
                     frame_path = com_dir / fname
                     frame_bgr = cv2.imread(str(frame_path), cv2.IMREAD_COLOR)
                     if frame_bgr is None:
                         raise IOError(f"Could not read frame {frame_path}")
 
-                    frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-                    src = (
-                        torch.from_numpy(frame_rgb)
-                        .permute(2, 0, 1)
-                        .unsqueeze(0)
-                        .float()
-                        .div(255.0)
-                        .to(device)
-                    )
+                    src = frame_to_tensor(frame_bgr, device)
 
                     # Model forward pass
                     fgr, pha, *rec = model(src, *rec, downsample_ratio=downsample_ratio)
 
-                    # Save predicted alpha as JPEG/PNG matching true extension
+                    # Lossless PNG, so that compression does not affect the metrics
                     pha_hw = (pha[0, 0].clamp(0.0, 1.0) * 255.0).byte().cpu().numpy()
-                    out_path = out_pha_dir / fname
-                    cv2.imwrite(str(out_path), pha_hw, [cv2.IMWRITE_JPEG_QUALITY, 95])
+                    cv2.imwrite(str(out_path), pha_hw)
 
     print("\n[OK] Prediction generation complete!")
 
 
 def evaluate_predictions(eval_dir: Path, pred_dir: Path, metrics_csv: Path, device: torch.device):
     """Compute official metrics (MAD, MSE, Grad, dtSSD) on generated predictions."""
+    import kornia
+
+    # RVM's gradient metric uses two names that current kornia and NumPy have removed
+    if not hasattr(kornia.filters, "filter2D"):
+        kornia.filters.filter2D = kornia.filters.filter2d
+    if not hasattr(np, "int"):
+        np.int = int
+    from evaluation.evaluate_hr import MetricMAD, MetricMSE, MetricGRAD, MetricDTSSD  # type: ignore
+
     datasets = ["videomatte_motion", "videomatte_static"]
-    
+
     mad_metric = MetricMAD()
     mse_metric = MetricMSE()
     grad_metric = MetricGRAD()
     dtssd_metric = MetricDTSSD()
 
     print(f"\n[Phase 2/2] Evaluating metrics against ground-truth in {eval_dir}...")
-    
+
     results = []
-    
+
     for ds in datasets:
         ds_pred_path = pred_dir / ds
         ds_true_path = eval_dir / ds
@@ -159,8 +180,8 @@ def evaluate_predictions(eval_dir: Path, pred_dir: Path, metrics_csv: Path, devi
             pred_pha_dir = ds_pred_path / clip / "pha"
             true_pha_dir = ds_true_path / clip / "pha"
 
-            framenames = sorted([f.name for f in pred_pha_dir.iterdir() if f.suffix.lower() in [".jpg", ".png"]])
-            
+            pairs = pair_by_stem(pred_pha_dir, true_pha_dir)
+
             clip_mad = []
             clip_mse = []
             clip_grad = []
@@ -169,12 +190,12 @@ def evaluate_predictions(eval_dir: Path, pred_dir: Path, metrics_csv: Path, devi
             pred_pha_tm1 = None
             true_pha_tm1 = None
 
-            for i, fname in enumerate(framenames):
-                true_img = cv2.imread(str(true_pha_dir / fname), cv2.IMREAD_GRAYSCALE)
-                pred_img = cv2.imread(str(pred_pha_dir / fname), cv2.IMREAD_GRAYSCALE)
+            for i, (pred_path, true_path) in enumerate(pairs):
+                true_img = cv2.imread(str(true_path), cv2.IMREAD_GRAYSCALE)
+                pred_img = cv2.imread(str(pred_path), cv2.IMREAD_GRAYSCALE)
 
                 if true_img is None or pred_img is None:
-                    raise IOError(f"Failed to read pha image for {ds}/{clip}/{fname}")
+                    raise IOError(f"Failed to read pha image for {ds}/{clip}/{pred_path.stem}")
 
                 true_pha = torch.from_numpy(true_img).to(device).float().div(255.0)
                 pred_pha = torch.from_numpy(pred_img).to(device).float().div(255.0)
@@ -191,24 +212,27 @@ def evaluate_predictions(eval_dir: Path, pred_dir: Path, metrics_csv: Path, devi
                 pred_pha_tm1 = pred_pha
                 true_pha_tm1 = true_pha
 
-            # dtSSD mean excludes first frame (which is zero by definition)
+            # The first frame has no predecessor, so it is left out of the mean. RVM's evaluator
+            # counts it as 0 instead, which makes its dtSSD 1% lower on 100-frame clips.
             dtssd_valid = clip_dtssd[1:] if len(clip_dtssd) > 1 else [0.0]
 
             results.append({
                 "dataset": ds,
                 "clip": clip,
-                "frames": len(framenames),
                 "pha_mad": float(np.mean(clip_mad)),
                 "pha_mse": float(np.mean(clip_mse)),
                 "pha_grad": float(np.mean(clip_grad)),
                 "pha_dtssd": float(np.mean(dtssd_valid)),
             })
 
+    if not results:
+        raise FileNotFoundError(f"No predictions found in {pred_dir}")
+
     # Summary calculations
     metrics_csv.parent.mkdir(parents=True, exist_ok=True)
     with open(metrics_csv, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(
-            f, fieldnames=["dataset", "clip", "frames", "pha_mad", "pha_mse", "pha_grad", "pha_dtssd"]
+            f, fieldnames=["dataset", "clip", "pha_mad", "pha_mse", "pha_grad", "pha_dtssd"]
         )
         writer.writeheader()
         for r in results:
@@ -221,7 +245,6 @@ def evaluate_predictions(eval_dir: Path, pred_dir: Path, metrics_csv: Path, devi
                 writer.writerow({
                     "dataset": ds,
                     "clip": "AVERAGE",
-                    "frames": sum(r["frames"] for r in ds_rows),
                     "pha_mad": float(np.mean([r["pha_mad"] for r in ds_rows])),
                     "pha_mse": float(np.mean([r["pha_mse"] for r in ds_rows])),
                     "pha_grad": float(np.mean([r["pha_grad"] for r in ds_rows])),
@@ -232,7 +255,6 @@ def evaluate_predictions(eval_dir: Path, pred_dir: Path, metrics_csv: Path, devi
         writer.writerow({
             "dataset": "ALL",
             "clip": "OVERALL_AVERAGE",
-            "frames": sum(r["frames"] for r in results),
             "pha_mad": float(np.mean([r["pha_mad"] for r in results])),
             "pha_mse": float(np.mean([r["pha_mse"] for r in results])),
             "pha_grad": float(np.mean([r["pha_grad"] for r in results])),
@@ -294,9 +316,7 @@ def main():
     # 1. Prediction Generation
     if not args.skip_inference:
         print("\nLoading MattingNetwork (variant='mobilenetv3')...")
-        model = MattingNetwork(variant="mobilenetv3").eval().to(device)
-        state_dict = torch.load(str(checkpoint_path), map_location=device)
-        model.load_state_dict(state_dict)
+        model = load_model(checkpoint_path, device)
         print("[OK] Weights loaded successfully.")
 
         generate_predictions(model, eval_dir, pred_dir, args.downsample_ratio, device)

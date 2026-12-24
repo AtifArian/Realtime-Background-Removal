@@ -1,17 +1,21 @@
-# Open Source Licenses and Attribution
+# Third-Party Licenses and Attribution
 
-This project incorporates reference implementations, pre-trained model weights, and dependencies under various open-source licenses.
+This project uses the following code, model weights and dependencies. None of them are included in this repository.
 
-## 1. Robust Video Matting (RVM)
+## Robust Video Matting (RVM)
 - **Repository**: [PeterL1n/RobustVideoMatting](https://github.com/PeterL1n/RobustVideoMatting)
-- **Authors**: Shanchuan Lin, Andrey Ryabtsev, Soumyadip Sengupta, Brian Curless, Steven M. Seitz, Richard Szeliski (ByteDance Inc. / University of Washington)
-- **License**: GNU General Public License v3.0 (GPL-3.0)
-- **Notice**:
-  The reference implementation cloned under `RobustVideoMatting/` and the associated model architecture / weights are distributed under the terms of the GNU General Public License v3.0. See the upstream [RobustVideoMatting LICENSE](https://github.com/PeterL1n/RobustVideoMatting/blob/master/LICENSE).
+- **Paper**: *Robust High-Resolution Video Matting with Temporal Guidance*, WACV 2022
+- **Authors**: Shanchuan Lin, Linjie Yang, Imran Saleemi, Soumyadip Sengupta
+- **License**: [GNU General Public License v3.0](https://github.com/PeterL1n/RobustVideoMatting/blob/master/LICENSE)
+- **Used for**: model code and weights, imported by every script; metric code, used by the evaluation scripts
 
-## 2. Dependencies
-- **PyTorch**: BSD-style license
-- **Torchvision**: BSD 3-Clause license
-- **OpenCV (opencv-python)**: Apache 2.0 license
-- **NumPy**: BSD 3-Clause license
-- **PyAV**: BSD license
+## Segment Anything Model 2 (SAM 2)
+- **Repository**: [facebookresearch/sam2](https://github.com/facebookresearch/sam2)
+- **Authors**: Meta AI (FAIR)
+- **License**: [Apache License 2.0](https://github.com/facebookresearch/sam2/blob/main/LICENSE)
+- **Used for**: the optional baseline in `src/benchmark_sam2.py`
+
+## Dependencies
+- **PyTorch**, **Torchvision**, **NumPy**: BSD-style licenses
+- **OpenCV (opencv-python)**, **Kornia**: Apache License 2.0
+- **XlsxWriter**: BSD 2-Clause license

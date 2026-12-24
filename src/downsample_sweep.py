@@ -16,16 +16,15 @@ offline inference throughput and compute-cost tradeoffs.
 Strict Constraints:
 - Offline file processing only (strictly NO cv2.VideoCapture(0) or live devices).
 - No GUI display windows (strictly NO cv2.imshow).
-- Model-loading and frame-conversion logic imported directly from src.test_inference.
+- Model-loading and frame-conversion logic imported directly from src.rvm.
 - Throughput strictly labeled as offline file throughput.
 """
 
 import argparse
-import os
 import sys
 import time
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, Tuple
 
 import cv2
 import numpy as np
@@ -40,7 +39,7 @@ if str(RVM_REPO_DIR) not in sys.path:
     sys.path.insert(0, str(RVM_REPO_DIR))
 
 # Reuse validated model loading and tensor conversion functions directly
-from src.test_inference import load_model, frame_to_tensor  # noqa: E402
+from src.rvm import load_model, frame_to_tensor  # noqa: E402
 
 
 def parse_args():
@@ -345,7 +344,6 @@ def main():
 
     # 6. Print Tradeoff & Benchmark Table
     baseline_gpu_time = sweep_results[0]["metrics"]["t_gpu_infer"]
-    baseline_fps = sweep_results[0]["metrics"]["pure_gpu_fps"]
 
     print("\n" + "=" * 85)
     print("DOWNSAMPLE RATIO SENSITIVITY: SPEED VS. QUALITY TRADEOFF REPORT")
@@ -364,7 +362,7 @@ def main():
         gpu_fps = res["metrics"]["pure_gpu_fps"]
         stage_fps = res["metrics"]["stage_fps"]
         cost_overhead = ((gpu_t / baseline_gpu_time) - 1.0) * 100.0 if baseline_gpu_time > 0 else 0.0
-        cost_str = f"+{cost_overhead:5.1f}%" if cost_overhead > 0 else "Baseline"
+        cost_str = "Baseline" if res is sweep_results[0] else f"{cost_overhead:+.1f}%"
 
         row = (
             f"{r:<8.3f} | {feat:<14} | {gpu_t:13.3f} | "
